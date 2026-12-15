@@ -1,7 +1,9 @@
 """
 UAS Machine Learning - Aplikasi Streamlit: Adult Census Income
 EDA standar -> mitigasi 10 masalah kritis EDA -> modeling & metrik -> prediksi.
+Versi dengan tampilan yang dipoles (custom CSS + tema grafik).
 """
+import io
 import os
 
 import matplotlib.pyplot as plt
@@ -25,7 +27,148 @@ from sklearn.preprocessing import (FunctionTransformer, OneHotEncoder,
 from sklearn.tree import DecisionTreeClassifier
 
 st.set_page_config(page_title="Adult Census Income", page_icon="📊", layout="wide")
-sns.set_theme(style="whitegrid")
+
+# ------------------------------------------------------------------ TEMA
+INK = "#14213D"      # biru tinta (teks, sidebar)
+AMBER = "#E09F3E"    # aksen utama (pendapatan >50K)
+SLATE = "#5B6C8F"    # kelas <=50K
+TEAL = "#1F8A8A"     # aksen sekunder
+CORAL = "#D9534F"    # peringatan
+PAPER = "#F5F6FA"
+PALET = {"<=50K": SLATE, ">50K": AMBER}
+
+sns.set_theme(style="white", rc={
+    "figure.facecolor": "white", "axes.facecolor": "white",
+    "axes.edgecolor": "#D5D9E3", "axes.labelcolor": INK, "text.color": INK,
+    "xtick.color": "#5A6378", "ytick.color": "#5A6378",
+    "axes.spines.top": False, "axes.spines.right": False,
+    "axes.titleweight": "bold", "axes.titlesize": 11,
+    "grid.color": "#ECEEF4", "axes.grid": True, "axes.axisbelow": True,
+    "font.size": 9.5,
+})
+
+CSS = f"""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Sora:wght@500;600;700&family=DM+Sans:wght@400;500;600&display=swap');
+
+html, body, [class*="css"], .stApp {{ font-family: 'DM Sans', sans-serif; }}
+h1, h2, h3, h4 {{ font-family: 'Sora', sans-serif !important; color: {INK}; letter-spacing: -0.01em; }}
+.stApp {{ background: {PAPER}; }}
+#MainMenu, footer {{ visibility: hidden; }}
+header[data-testid="stHeader"] {{ background: transparent; }}
+.block-container {{ padding-top: 1.6rem; padding-bottom: 3rem; max-width: 1280px; }}
+
+/* ---------- HERO ---------- */
+.hero {{
+  background: linear-gradient(120deg, {INK} 0%, #22386b 55%, #2f4f8f 100%);
+  border-radius: 22px; padding: 2.2rem 2.4rem; margin-bottom: 1.4rem;
+  position: relative; overflow: hidden; color: #fff;
+  box-shadow: 0 14px 40px rgba(20,33,61,.22);
+}}
+.hero::after {{
+  content: ""; position: absolute; right: -60px; top: -80px; width: 320px; height: 320px;
+  border-radius: 50%; background: radial-gradient(circle, {AMBER}55 0%, transparent 70%);
+}}
+.hero h1 {{ color: #fff !important; font-size: 2.1rem; margin: 0 0 .45rem 0; }}
+.hero p {{ color: #D6DDF0; font-size: 1.02rem; max-width: 760px; margin: 0 0 1rem 0; line-height: 1.55; }}
+.chip {{
+  display: inline-block; padding: .28rem .8rem; margin: 0 .4rem .3rem 0;
+  border-radius: 999px; font-size: .8rem; font-weight: 500;
+  background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.22); color: #fff;
+}}
+.chip.gold {{ background: {AMBER}; border-color: {AMBER}; color: {INK}; font-weight: 600; }}
+
+/* ---------- JUDUL SEKSI ---------- */
+.sec {{ display: flex; align-items: center; gap: .7rem; margin: 1.6rem 0 .7rem 0; }}
+.sec .bar {{ width: 5px; height: 26px; border-radius: 4px; background: linear-gradient({AMBER}, {TEAL}); }}
+.sec h3 {{ margin: 0; font-size: 1.15rem; }}
+.sec span {{ color: #6B7488; font-size: .9rem; margin-left: .2rem; }}
+
+/* ---------- METRIC ---------- */
+[data-testid="stMetric"] {{
+  background: #fff; border-radius: 16px; padding: .95rem 1.1rem;
+  border: 1px solid #E6E9F2; border-left: 5px solid {AMBER};
+  box-shadow: 0 4px 16px rgba(20,33,61,.05);
+}}
+[data-testid="stMetricLabel"] p {{ color: #6B7488; font-weight: 500; font-size: .85rem; }}
+[data-testid="stMetricValue"] {{ font-family: 'Sora', sans-serif; color: {INK}; font-size: 1.55rem; }}
+
+/* ---------- TABS ---------- */
+.stTabs [data-baseweb="tab-list"] {{
+  gap: .35rem; background: #fff; padding: .35rem; border-radius: 14px;
+  border: 1px solid #E6E9F2; box-shadow: 0 3px 12px rgba(20,33,61,.04);
+}}
+.stTabs [data-baseweb="tab"] {{
+  height: 42px; border-radius: 10px; padding: 0 1.1rem; font-weight: 600; color: #5A6378;
+}}
+.stTabs [aria-selected="true"] {{ background: {INK}; color: #fff !important; }}
+.stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] {{ display: none; }}
+.stTabs [data-baseweb="tab-panel"] {{ padding-top: 1.1rem; }}
+
+/* ---------- EXPANDER ---------- */
+[data-testid="stExpander"] {{
+  background: #fff; border: 1px solid #E6E9F2 !important; border-radius: 14px;
+  box-shadow: 0 3px 12px rgba(20,33,61,.04); margin-bottom: .7rem;
+}}
+[data-testid="stExpander"] summary p {{ font-weight: 600; color: {INK}; }}
+
+/* ---------- TOMBOL ---------- */
+.stButton > button {{
+  border-radius: 12px; font-weight: 600; padding: .55rem 1.3rem;
+  border: 1px solid #CBD2E3; transition: all .15s ease;
+}}
+.stButton > button:hover {{ border-color: {AMBER}; color: {INK}; transform: translateY(-1px); }}
+.stButton > button[kind="primary"] {{
+  background: linear-gradient(120deg, {AMBER}, #f0b95f); color: {INK}; border: none;
+  box-shadow: 0 6px 18px rgba(224,159,62,.38);
+}}
+
+/* ---------- TABEL & GRAFIK ---------- */
+[data-testid="stDataFrame"] {{ border-radius: 14px; overflow: hidden; border: 1px solid #E6E9F2; }}
+[data-testid="stImage"] img, .stPlotlyChart, [data-testid="stPyplot"] {{
+  background: #fff; border-radius: 14px; border: 1px solid #E6E9F2; padding: .4rem;
+}}
+[data-testid="stAlert"] {{ border-radius: 12px; }}
+
+/* ---------- SIDEBAR ---------- */
+[data-testid="stSidebar"] {{ background: linear-gradient(180deg, {INK} 0%, #1b2d55 100%); }}
+[data-testid="stSidebar"] * {{ color: #E8ECF8; }}
+[data-testid="stSidebar"] h1 {{ color: #fff !important; font-size: 1.3rem; }}
+[data-testid="stSidebar"] [data-testid="stFileUploader"] section {{
+  background: rgba(255,255,255,.08); border: 1px dashed rgba(255,255,255,.35); border-radius: 12px;
+}}
+[data-testid="stSidebar"] [data-testid="stFileUploader"] button {{ color: {INK}; }}
+[data-testid="stSidebar"] [data-testid="stAlert"] {{ background: rgba(31,138,138,.25); }}
+.side-card {{
+  background: rgba(255,255,255,.09); border: 1px solid rgba(255,255,255,.16);
+  border-radius: 14px; padding: .8rem 1rem; margin-top: .6rem;
+}}
+.side-card b {{ font-family: 'Sora', sans-serif; font-size: 1.2rem; color: {AMBER}; }}
+
+/* ---------- HASIL PREDIKSI ---------- */
+.hasil {{
+  border-radius: 18px; padding: 1.3rem 1.6rem; margin-top: 1rem; color: #fff;
+  box-shadow: 0 10px 28px rgba(20,33,61,.18);
+}}
+.hasil.tinggi {{ background: linear-gradient(120deg, {TEAL}, #2bb0a0); }}
+.hasil.rendah {{ background: linear-gradient(120deg, {INK}, {SLATE}); }}
+.hasil h2 {{ color: #fff !important; margin: 0 0 .2rem 0; font-size: 1.5rem; }}
+.hasil p {{ margin: 0; color: #EAF0FF; }}
+</style>
+"""
+st.markdown(CSS, unsafe_allow_html=True)
+
+
+def judul(teks: str, sub: str = ""):
+    st.markdown(f'<div class="sec"><div class="bar"></div><h3>{teks}</h3>'
+                f'<span>{sub}</span></div>', unsafe_allow_html=True)
+
+
+def tampil(fig):
+    fig.tight_layout()
+    st.pyplot(fig)
+    plt.close(fig)
+
 
 UCI_URL = "https://archive.ics.uci.edu/ml/machine-learning-databases/adult/adult.data"
 LOCAL_PATH = os.path.join(os.path.dirname(__file__), "data", "adult.csv")
@@ -54,7 +197,6 @@ def bersihkan(df: pd.DataFrame) -> pd.DataFrame:
 @st.cache_data(show_spinner="Memuat dataset...")
 def muat_data(file_bytes=None):
     if file_bytes is not None:
-        import io
         return bersihkan(pd.read_csv(io.BytesIO(file_bytes))), "Upload pengguna"
     if os.path.exists(LOCAL_PATH):
         return bersihkan(pd.read_csv(LOCAL_PATH)), "data/adult.csv (repo)"
@@ -112,35 +254,46 @@ def hitung_vif(data: pd.DataFrame) -> pd.DataFrame:
 
 
 # --------------------------------------------------------------- SIDEBAR
-st.sidebar.title("📊 Adult Census Income")
-st.sidebar.caption("UAS Machine Learning - Universitas Pamulang")
-upload = st.sidebar.file_uploader("Opsional: unggah CSV sendiri", type="csv")
+st.sidebar.title("📊 Adult Census")
+st.sidebar.caption("UAS Machine Learning · Universitas Pamulang")
+upload = st.sidebar.file_uploader("Unggah CSV sendiri (opsional)", type="csv")
 df, sumber = muat_data(upload.getvalue() if upload else None)
-st.sidebar.success(f"Sumber data: {sumber}")
-st.sidebar.write(f"**{df.shape[0]:,}** baris | **{df.shape[1]-1}** kolom")
+st.sidebar.success(f"Sumber: {sumber}")
+st.sidebar.markdown(
+    f'<div class="side-card">Baris data<br><b>{df.shape[0]:,}</b></div>'
+    f'<div class="side-card">Jumlah kolom<br><b>{df.shape[1]-1}</b></div>',
+    unsafe_allow_html=True)
 
 num_all = [c for c in df.select_dtypes(include=np.number).columns if c != "target"]
 cat_all = [c for c in df.select_dtypes(exclude=np.number).columns if c != "income"]
 
-st.title("Prediksi Pendapatan: Adult Census Income")
-st.write("Aplikasi ini memprediksi apakah pendapatan tahunan seseorang **> 50K USD** "
-         "berdasarkan atribut demografis dan pekerjaan, mulai dari EDA, mitigasi "
-         "10 masalah kritis EDA, evaluasi model, hingga prediksi interaktif.")
+# ------------------------------------------------------------------ HERO
+st.markdown(f"""
+<div class="hero">
+  <h1>Prediksi Pendapatan Tahunan</h1>
+  <p>Apakah seseorang berpenghasilan di atas 50K USD? Jelajahi data sensus, uji 10 masalah
+  kritis EDA beserta solusinya, bandingkan model, lalu coba prediksi sendiri.</p>
+  <span class="chip gold">{len(df):,} responden</span>
+  <span class="chip">{len(num_all)} fitur numerik</span>
+  <span class="chip">{len(cat_all)} fitur kategorikal</span>
+  <span class="chip">Proporsi &gt;50K: {df['target'].mean():.1%}</span>
+</div>
+""", unsafe_allow_html=True)
 
 tab1, tab2, tab3, tab4, tab5 = st.tabs(
     ["📁 Data", "🔎 EDA", "🛠️ Mitigasi Masalah EDA", "🤖 Model & Metrik", "🎯 Prediksi"])
 
 # ------------------------------------------------------------------ TAB 1
 with tab1:
-    st.subheader("Cuplikan Data")
-    st.dataframe(df.drop(columns="target").head(50), use_container_width=True)
     c1, c2, c3 = st.columns(3)
     c1.metric("Jumlah baris", f"{len(df):,}")
     c2.metric("Jumlah fitur", len(df.columns) - 2)
     c3.metric("Proporsi >50K", f"{df['target'].mean():.2%}")
-    st.subheader("Statistik Deskriptif")
+    judul("Cuplikan Data", "50 baris pertama")
+    st.dataframe(df.drop(columns="target").head(50), use_container_width=True)
+    judul("Statistik Deskriptif")
     st.dataframe(df[num_all].describe().T.round(2), use_container_width=True)
-    st.subheader("Missing Value")
+    judul("Missing Value")
     mv = df.drop(columns="target").isna().sum()
     mv = mv[mv > 0].rename("jumlah").to_frame()
     mv["persen"] = (mv["jumlah"] / len(df) * 100).round(2)
@@ -151,44 +304,50 @@ with tab1:
 
 # ------------------------------------------------------------------ TAB 2
 with tab2:
-    st.subheader("Distribusi Target")
+    judul("Distribusi Target", "kelas tidak seimbang")
     fig, ax = plt.subplots(figsize=(5, 3))
-    sns.countplot(data=df, x="income", ax=ax)
+    sns.countplot(data=df, x="income", hue="income", palette=PALET, legend=False,
+                  order=["<=50K", ">50K"], ax=ax)
     for p in ax.patches:
-        ax.annotate(int(p.get_height()), (p.get_x() + p.get_width() / 2, p.get_height()),
-                    ha="center", va="bottom")
-    st.pyplot(fig)
-    st.caption("Kelas tidak seimbang: kelas <=50K jauh lebih banyak.")
+        ax.annotate(f"{int(p.get_height()):,}",
+                    (p.get_x() + p.get_width() / 2, p.get_height()),
+                    ha="center", va="bottom", fontweight="bold")
+    ax.set_xlabel(""); ax.set_ylabel("Jumlah")
+    tampil(fig)
+    st.caption("Kelas <=50K jauh lebih banyak, sehingga akurasi saja bisa menyesatkan.")
 
     a, b = st.columns(2)
     with a:
-        st.subheader("Fitur Numerik")
+        judul("Fitur Numerik")
         fn = st.selectbox("Pilih fitur numerik", num_all, key="eda_num")
         fig, ax = plt.subplots(figsize=(6, 3.5))
-        sns.histplot(data=df, x=fn, hue="income", bins=40, stat="density",
+        sns.histplot(data=df, x=fn, hue="income", palette=PALET, bins=40, stat="density",
                      common_norm=False, element="step", ax=ax)
-        st.pyplot(fig)
+        tampil(fig)
         st.write(f"Skewness **{fn}**: {df[fn].skew():.3f}")
     with b:
-        st.subheader("Fitur Kategorikal")
+        judul("Fitur Kategorikal")
         fc = st.selectbox("Pilih fitur kategorikal", cat_all, key="eda_cat")
         fig, ax = plt.subplots(figsize=(6, 3.5))
-        sns.countplot(data=df, y=fc, hue="income",
+        sns.countplot(data=df, y=fc, hue="income", palette=PALET,
                       order=df[fc].value_counts().index, ax=ax)
-        st.pyplot(fig)
+        tampil(fig)
 
-    st.subheader("Korelasi Fitur Numerik")
+    judul("Korelasi Fitur Numerik")
     metode = st.radio("Metode korelasi", ["pearson", "spearman"], horizontal=True)
     fig, ax = plt.subplots(figsize=(7, 4.5))
     sns.heatmap(df[num_all + ["target"]].corr(method=metode), annot=True, fmt=".2f",
-                cmap="coolwarm", center=0, ax=ax)
-    st.pyplot(fig)
+                cmap=sns.diverging_palette(220, 40, as_cmap=True), center=0,
+                linewidths=.5, linecolor="white", ax=ax)
+    ax.grid(False)
+    tampil(fig)
 
-    st.subheader("Boxplot Fitur terhadap Pendapatan")
+    judul("Boxplot Fitur terhadap Pendapatan")
     fb = st.selectbox("Fitur", num_all, key="box")
     fig, ax = plt.subplots(figsize=(6, 3))
-    sns.boxplot(data=df, x="income", y=fb, ax=ax)
-    st.pyplot(fig)
+    sns.boxplot(data=df, x="income", y=fb, hue="income", palette=PALET, legend=False,
+                order=["<=50K", ">50K"], ax=ax)
+    tampil(fig)
 
 # ------------------------------------------------------------------ TAB 3
 with tab3:
@@ -230,10 +389,10 @@ with tab3:
                          "Skew setelah log1p": np.log1p(df[c].clip(lower=0)).skew()})
         st.dataframe(pd.DataFrame(rows).round(3), use_container_width=True)
         fig, ax = plt.subplots(1, 2, figsize=(9, 3))
-        sns.histplot(df["capital-gain"], bins=50, ax=ax[0]).set_title("capital-gain asli")
-        sns.histplot(np.log1p(df["capital-gain"]), bins=50, ax=ax[1]).set_title("log1p(capital-gain)")
-        plt.tight_layout()
-        st.pyplot(fig)
+        sns.histplot(df["capital-gain"], bins=50, color=SLATE, ax=ax[0]).set_title("capital-gain asli")
+        sns.histplot(np.log1p(df["capital-gain"]), bins=50, color=AMBER,
+                     ax=ax[1]).set_title("log1p(capital-gain)")
+        tampil(fig)
 
     with st.expander("3. Listwise deletion (dropna)"):
         d = df.dropna()
@@ -302,10 +461,11 @@ with tab3:
         med = np.median(pos)
         mad = np.median(np.abs(pos - med))
         mz = 0.6745 * np.abs(pos - med) / mad if mad else pd.Series(dtype=float)
-        st.write(f"Outlier Z-score klasik (|z|>3) pada seluruh data: **{(z>3).sum()}**")
-        st.write(f"Outlier Modified Z-score (>3.5) pada nilai positif saja: "
-                 f"**{(mz>3.5).sum()}** (MAD seluruh data = "
-                 f"{np.median(np.abs(v-np.median(v))):.1f}, sehingga nilai nol dipisah).")
+        k1, k2 = st.columns(2)
+        k1.metric("Outlier Z-score klasik (|z|>3)", f"{(z>3).sum()}")
+        k2.metric("Outlier Modified Z-score (>3.5)", f"{(mz>3.5).sum()}")
+        st.caption(f"Modified Z-score dihitung pada nilai positif saja (MAD seluruh data = "
+                   f"{np.median(np.abs(v-np.median(v))):.1f}, sehingga nilai nol dipisah).")
 
     with st.expander("9. Subpopulasi tersembunyi"):
         st.write(f"Mean global hours-per-week: **{df['hours-per-week'].mean():.2f}**")
@@ -314,9 +474,9 @@ with tab3:
         st.dataframe(df.groupby(g)["hours-per-week"].agg(["count", "mean", "median"])
                      .sort_values("mean").round(2), use_container_width=True)
         fig, ax = plt.subplots(figsize=(8, 3))
-        sns.histplot(data=df, x="hours-per-week", hue="income", stat="density",
-                     common_norm=False, element="step", ax=ax)
-        st.pyplot(fig)
+        sns.histplot(data=df, x="hours-per-week", hue="income", palette=PALET,
+                     stat="density", common_norm=False, element="step", ax=ax)
+        tampil(fig)
 
     with st.expander("10. Outlier valid (IQR)"):
         col = "hours-per-week"
@@ -333,7 +493,7 @@ with tab3:
 
 # ------------------------------------------------------------------ TAB 4
 with tab4:
-    st.subheader("Konfigurasi Model")
+    judul("Konfigurasi Model", "atur lalu latih")
     c1, c2, c3 = st.columns(3)
     model_name = c1.selectbox("Algoritma", ["Logistic Regression", "Decision Tree",
                                             "Random Forest"])
@@ -379,7 +539,7 @@ with tab4:
     h = st.session_state.get("hasil")
     if h:
         yte, pred, prob = h["yte"], h["pred"], h["prob"]
-        st.subheader(f"Hasil Evaluasi: {h['model']}")
+        judul(f"Hasil Evaluasi: {h['model']}")
         m = st.columns(6)
         m[0].metric("Accuracy", f"{accuracy_score(yte, pred):.4f}")
         m[1].metric("Precision >50K", f"{precision_score(yte, pred):.4f}")
@@ -393,26 +553,31 @@ with tab4:
         l, r = st.columns(2)
         with l:
             fig, ax = plt.subplots(figsize=(4.5, 3.6))
-            sns.heatmap(confusion_matrix(yte, pred), annot=True, fmt="d", cmap="Blues",
+            sns.heatmap(confusion_matrix(yte, pred), annot=True, fmt="d",
+                        cmap=sns.light_palette(INK, as_cmap=True), cbar=False,
+                        linewidths=2, linecolor="white",
                         xticklabels=["<=50K", ">50K"], yticklabels=["<=50K", ">50K"], ax=ax)
             ax.set_xlabel("Prediksi"); ax.set_ylabel("Aktual")
-            ax.set_title("Confusion Matrix")
-            st.pyplot(fig)
+            ax.set_title("Confusion Matrix"); ax.grid(False)
+            tampil(fig)
         with r:
             fpr, tpr, _ = roc_curve(yte, prob)
             fig, ax = plt.subplots(figsize=(4.5, 3.6))
-            ax.plot(fpr, tpr, label=f"AUC = {roc_auc_score(yte, prob):.3f}")
-            ax.plot([0, 1], [0, 1], "--", color="gray")
+            ax.plot(fpr, tpr, color=AMBER, lw=2.5, label=f"AUC = {roc_auc_score(yte, prob):.3f}")
+            ax.fill_between(fpr, tpr, alpha=.15, color=AMBER)
+            ax.plot([0, 1], [0, 1], "--", color="#9AA3B8")
             ax.set_xlabel("False Positive Rate"); ax.set_ylabel("True Positive Rate")
-            ax.set_title("Kurva ROC"); ax.legend()
-            st.pyplot(fig)
-        st.text(classification_report(yte, pred, target_names=["<=50K", ">50K"]))
+            ax.set_title("Kurva ROC"); ax.legend(frameon=False)
+            tampil(fig)
+        judul("Classification Report")
+        st.code(classification_report(yte, pred, target_names=["<=50K", ">50K"]),
+                language=None)
     else:
         st.info("Atur konfigurasi lalu klik **Latih & Evaluasi**.")
 
 # ------------------------------------------------------------------ TAB 5
 with tab5:
-    st.subheader("Prediksi Pendapatan Individu")
+    judul("Prediksi Pendapatan Individu", "isi profil lalu klik Prediksi")
     if "pipe" not in st.session_state:
         st.info("Latih model terlebih dahulu di tab **Model & Metrik**.")
     else:
@@ -426,12 +591,17 @@ with tab5:
                 else:
                     opsi = sorted(df[f].dropna().unique())
                     inp[f] = st.selectbox(f, opsi, index=opsi.index(df[f].mode()[0]))
-        if st.button("Prediksi"):
+        if st.button("Prediksi", type="primary"):
             row = pd.DataFrame([inp])
             p = st.session_state["pipe"].predict_proba(row)[0, 1]
             if p >= 0.5:
-                st.success(f"Prediksi: pendapatan **> 50K** (probabilitas {p:.1%})")
+                st.markdown(f'<div class="hasil tinggi"><h2>Pendapatan &gt; 50K</h2>'
+                            f'<p>Probabilitas &gt;50K: {p:.1%}</p></div>',
+                            unsafe_allow_html=True)
             else:
-                st.warning(f"Prediksi: pendapatan **<= 50K** (probabilitas >50K = {p:.1%})")
+                st.markdown(f'<div class="hasil rendah"><h2>Pendapatan &le; 50K</h2>'
+                            f'<p>Probabilitas &gt;50K: {p:.1%}</p></div>',
+                            unsafe_allow_html=True)
+            st.progress(float(p))
         st.caption("Catatan: atribut sensitif (sex, race) berpotensi menimbulkan isu "
                    "fairness; model ini hanya untuk tujuan pembelajaran.")
