@@ -1,305 +1,437 @@
-import io
+"""
+UAS Machine Learning - Aplikasi Streamlit: Adult Census Income
+EDA standar -> mitigasi 10 masalah kritis EDA -> modeling & metrik -> prediksi.
+"""
+import os
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import seaborn as sns
 import streamlit as st
-import plotly.express as px
 from scipy import stats
-from sklearn.model_selection import train_test_split
 from sklearn.compose import ColumnTransformer
-from sklearn.pipeline import Pipeline
-from sklearn.impute import SimpleImputer
-from sklearn.preprocessing import OneHotEncoder, StandardScaler, RobustScaler
-from sklearn.linear_model import LogisticRegression
-from sklearn.tree import DecisionTreeClassifier
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import (accuracy_score, precision_score, recall_score, f1_score,
-    roc_auc_score, average_precision_score, confusion_matrix, classification_report)
-from sklearn.feature_selection import mutual_info_classif
+from sklearn.impute import SimpleImputer
+from sklearn.linear_model import LinearRegression, LogisticRegression
+from sklearn.metrics import (accuracy_score, classification_report,
+                             confusion_matrix, f1_score, precision_score,
+                             recall_score, roc_auc_score, roc_curve)
+from sklearn.model_selection import (StratifiedKFold, cross_val_score,
+                                     train_test_split)
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import (FunctionTransformer, OneHotEncoder,
+                                   RobustScaler, StandardScaler)
+from sklearn.tree import DecisionTreeClassifier
 
-st.set_page_config(page_title="Adult Income EDA & ML", page_icon="📊", layout="wide")
-st.markdown("""
-<style>
-.block-container{padding-top:1.6rem}
-[data-testid="stMetric"]{background:#fff;border:1px solid #e8edf5;padding:12px;border-radius:12px}
-.hero{padding:1.3rem 1.5rem;border-radius:16px;background:linear-gradient(120deg,#102a43,#176b87);color:white}
-.hero p{color:#e4f2f7}
-</style>
-<div class="hero"><h1>Adult Census Income · EDA & ML Studio</h1>
-<p>Eksplorasi data · Audit 10 masalah EDA · Klasifikasi · Evaluasi metrik · Fairness</p></div>
-""", unsafe_allow_html=True)
+st.set_page_config(page_title="Adult Census Income", page_icon="📊", layout="wide")
+sns.set_theme(style="whitegrid")
 
-COLS=["age","workclass","fnlwgt","education","education-num","marital-status","occupation",
-"relationship","race","sex","capital-gain","capital-loss","hours-per-week","native-country","income"]
-URL="https://archive.ics.uci.edu/ml/machine-learning-databases/adult/adult.data"
+UCI_URL = "https://archive.ics.uci.edu/ml/machine-learning-databases/adult/adult.data"
+LOCAL_PATH = os.path.join(os.path.dirname(__file__), "data", "adult.csv")
+UCI_COLS = ["age", "workclass", "fnlwgt", "education", "education-num",
+            "marital-status", "occupation", "relationship", "race", "sex",
+            "capital-gain", "capital-loss", "hours-per-week",
+            "native-country", "income"]
+SKEW_COLS = ["capital-gain", "capital-loss"]
 
-@st.cache_data
-def load_uci():
-    return pd.read_csv(URL,header=None,names=COLS,skipinitialspace=True,na_values="?",comment="|").dropna(how="all")
 
-def prep_data(raw):
-    d=raw.copy()
-    d.columns=[str(c).strip().lower().replace("_","-") for c in d.columns]
-    if "income" not in d and d.shape[1]==15: d.columns=COLS
-    if "income" not in d:
-        t=next((c for c in d.columns if c in ["target","label","class"]),None)
-        if t is None: raise ValueError("Kolom target 'income' atau 'target' tidak ditemukan.")
-        d=d.rename(columns={t:"income"})
-    lab=d.income.astype(str).str.strip().str.replace(".","",regex=False)
-    if set(lab.dropna().unique()).issubset({"0","1"}):
-        d["target"]=pd.to_numeric(lab,errors="coerce")
-        d["income"]=d.target.map({0:"<=50K",1:">50K"})
+# ------------------------------------------------------------------ DATA
+def bersihkan(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.copy()
+    df.columns = [c.strip().replace(".", "-").replace("_", "-") for c in df.columns]
+    if "class" in df.columns and "income" not in df.columns:
+        df = df.rename(columns={"class": "income"})
+    for c in df.columns:
+        if not pd.api.types.is_numeric_dtype(df[c]):
+            df[c] = df[c].astype(str).str.strip().replace({"?": np.nan, "nan": np.nan})
+    df["income"] = df["income"].astype(str).str.strip().str.replace(".", "", regex=False)
+    df = df[df["income"].isin(["<=50K", ">50K"])].reset_index(drop=True)
+    df["target"] = (df["income"] == ">50K").astype(int)
+    return df
+
+
+@st.cache_data(show_spinner="Memuat dataset...")
+def muat_data(file_bytes=None):
+    if file_bytes is not None:
+        import io
+        return bersihkan(pd.read_csv(io.BytesIO(file_bytes))), "Upload pengguna"
+    if os.path.exists(LOCAL_PATH):
+        return bersihkan(pd.read_csv(LOCAL_PATH)), "data/adult.csv (repo)"
+    try:
+        raw = pd.read_csv(UCI_URL, header=None, names=UCI_COLS,
+                          skipinitialspace=True, na_values="?")
+        return bersihkan(raw.dropna(how="all")), "UCI Machine Learning Repository"
+    except Exception:
+        from sklearn.datasets import fetch_openml
+        raw = fetch_openml("adult", version=2, as_frame=True).frame
+        raw = raw.rename(columns={"class": "income"})
+        return bersihkan(raw), "OpenML (adult v2)"
+
+
+# ----------------------------------------------------------- PIPELINE
+def buat_pipeline(model_name, num_cols, cat_cols, scaler_name, pakai_log,
+                  balanced, params):
+    scaler = RobustScaler() if scaler_name == "RobustScaler" else StandardScaler()
+    skew = [c for c in SKEW_COLS if c in num_cols] if pakai_log else []
+    biasa = [c for c in num_cols if c not in skew]
+    steps = []
+    if biasa:
+        steps.append(("num", Pipeline([("imp", SimpleImputer(strategy="median")),
+                                       ("sc", scaler)]), biasa))
+    if skew:
+        steps.append(("skew", Pipeline([
+            ("imp", SimpleImputer(strategy="median")),
+            ("log", FunctionTransformer(np.log1p, feature_names_out="one-to-one")),
+            ("sc", RobustScaler() if scaler_name == "RobustScaler" else StandardScaler()),
+        ]), skew))
+    if cat_cols:
+        steps.append(("cat", Pipeline([
+            ("imp", SimpleImputer(strategy="most_frequent")),
+            ("oh", OneHotEncoder(handle_unknown="ignore"))]), cat_cols))
+    prep = ColumnTransformer(steps)
+    cw = "balanced" if balanced else None
+    if model_name == "Logistic Regression":
+        model = LogisticRegression(max_iter=1000, class_weight=cw)
+    elif model_name == "Decision Tree":
+        model = DecisionTreeClassifier(max_depth=params["depth"], min_samples_leaf=20,
+                                       class_weight=cw, random_state=42)
     else:
-        d["income"]=lab
-        d["target"]=lab.isin([">50K",">50k","1","yes","high"]).astype(int)
-    d=d.dropna(subset=["target"]).copy()
-    d["target"]=d.target.astype(int)
-    for c in d.select_dtypes(include="object"):
-        d[c]=d[c].astype(str).str.strip().replace({"?":np.nan,"":np.nan,"nan":np.nan})
-    return d
+        model = RandomForestClassifier(n_estimators=params["trees"], max_depth=params["depth"],
+                                       class_weight=cw, n_jobs=-1, random_state=42)
+    return Pipeline([("prep", prep), ("model", model)])
 
-def vif_table(d):
-    from statsmodels.stats.outliers_influence import variance_inflation_factor
-    x=d.select_dtypes(include=np.number).dropna()
-    x=x.loc[:,x.nunique()>1]
-    if len(x)>2500: x=x.sample(2500,random_state=42)
-    if x.shape[1]<2: return pd.DataFrame()
-    out=[]
-    for i,c in enumerate(x.columns):
-        try: out.append({"Fitur":c,"VIF":variance_inflation_factor(x.values,i)})
-        except Exception: out.append({"Fitur":c,"VIF":np.nan})
-    return pd.DataFrame(out).sort_values("VIF",ascending=False)
 
-with st.sidebar:
-    st.header("Pengaturan")
-    source=st.radio("Sumber data",["Dataset UCI (online)","Upload CSV"])
-    up=st.file_uploader("Pilih CSV",type=["csv"]) if source=="Upload CSV" else None
-    st.divider()
-    page=st.radio("Menu",["Ringkasan","EDA Standard","Audit 10 Masalah EDA","Model & Evaluasi","Prediksi Individu","Deployment"])
+def hitung_vif(data: pd.DataFrame) -> pd.DataFrame:
+    hasil = []
+    for c in data.columns:
+        lain = data.drop(columns=[c])
+        r2 = LinearRegression().fit(lain, data[c]).score(lain, data[c])
+        hasil.append({"Fitur": c, "VIF": 1 / (1 - r2) if r2 < 1 else np.inf})
+    return pd.DataFrame(hasil)
 
-try:
-    if source=="Dataset UCI (online)":
-        with st.spinner("Memuat dataset dari UCI..."): raw=load_uci()
+
+# --------------------------------------------------------------- SIDEBAR
+st.sidebar.title("📊 Adult Census Income")
+st.sidebar.caption("UAS Machine Learning - Universitas Pamulang")
+upload = st.sidebar.file_uploader("Opsional: unggah CSV sendiri", type="csv")
+df, sumber = muat_data(upload.getvalue() if upload else None)
+st.sidebar.success(f"Sumber data: {sumber}")
+st.sidebar.write(f"**{df.shape[0]:,}** baris | **{df.shape[1]-1}** kolom")
+
+num_all = [c for c in df.select_dtypes(include=np.number).columns if c != "target"]
+cat_all = [c for c in df.select_dtypes(exclude=np.number).columns if c != "income"]
+
+st.title("Prediksi Pendapatan: Adult Census Income")
+st.write("Aplikasi ini memprediksi apakah pendapatan tahunan seseorang **> 50K USD** "
+         "berdasarkan atribut demografis dan pekerjaan, mulai dari EDA, mitigasi "
+         "10 masalah kritis EDA, evaluasi model, hingga prediksi interaktif.")
+
+tab1, tab2, tab3, tab4, tab5 = st.tabs(
+    ["📁 Data", "🔎 EDA", "🛠️ Mitigasi Masalah EDA", "🤖 Model & Metrik", "🎯 Prediksi"])
+
+# ------------------------------------------------------------------ TAB 1
+with tab1:
+    st.subheader("Cuplikan Data")
+    st.dataframe(df.drop(columns="target").head(50), use_container_width=True)
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Jumlah baris", f"{len(df):,}")
+    c2.metric("Jumlah fitur", len(df.columns) - 2)
+    c3.metric("Proporsi >50K", f"{df['target'].mean():.2%}")
+    st.subheader("Statistik Deskriptif")
+    st.dataframe(df[num_all].describe().T.round(2), use_container_width=True)
+    st.subheader("Missing Value")
+    mv = df.drop(columns="target").isna().sum()
+    mv = mv[mv > 0].rename("jumlah").to_frame()
+    mv["persen"] = (mv["jumlah"] / len(df) * 100).round(2)
+    if mv.empty:
+        st.info("Tidak ada missing value.")
     else:
-        if up is None: st.info("Unggah file CSV di sidebar."); st.stop()
-        raw=pd.read_csv(io.BytesIO(up.getvalue()),skipinitialspace=True)
-    df=prep_data(raw)
-except Exception as e:
-    st.error(f"Gagal memuat data: {e}")
-    st.info("Gunakan CSV dengan kolom income (<=50K/>50K) atau target (0/1), atau file UCI mentah 15 kolom.")
-    st.stop()
+        st.dataframe(mv, use_container_width=True)
 
-features=[c for c in df.columns if c not in ["income","target"]]
-nums=df[features].select_dtypes(include=np.number).columns.tolist()
-cats=df[features].select_dtypes(exclude=np.number).columns.tolist()
-missing=int(df[features].isna().sum().sum())
+# ------------------------------------------------------------------ TAB 2
+with tab2:
+    st.subheader("Distribusi Target")
+    fig, ax = plt.subplots(figsize=(5, 3))
+    sns.countplot(data=df, x="income", ax=ax)
+    for p in ax.patches:
+        ax.annotate(int(p.get_height()), (p.get_x() + p.get_width() / 2, p.get_height()),
+                    ha="center", va="bottom")
+    st.pyplot(fig)
+    st.caption("Kelas tidak seimbang: kelas <=50K jauh lebih banyak.")
 
-def pipeline_for(X,model,scale):
-    n=X.select_dtypes(include=np.number).columns.tolist()
-    c=X.select_dtypes(exclude=np.number).columns.tolist()
-    trans=[]
-    if n: trans.append(("num",Pipeline([("imp",SimpleImputer(strategy="median")),
-        ("scale",RobustScaler() if scale=="RobustScaler" else StandardScaler())]),n))
-    if c: trans.append(("cat",Pipeline([("imp",SimpleImputer(strategy="most_frequent")),
-        ("oh",OneHotEncoder(handle_unknown="ignore",min_frequency=2))]),c))
-    return Pipeline([("prep",ColumnTransformer(trans)),("model",model)])
+    a, b = st.columns(2)
+    with a:
+        st.subheader("Fitur Numerik")
+        fn = st.selectbox("Pilih fitur numerik", num_all, key="eda_num")
+        fig, ax = plt.subplots(figsize=(6, 3.5))
+        sns.histplot(data=df, x=fn, hue="income", bins=40, stat="density",
+                     common_norm=False, element="step", ax=ax)
+        st.pyplot(fig)
+        st.write(f"Skewness **{fn}**: {df[fn].skew():.3f}")
+    with b:
+        st.subheader("Fitur Kategorikal")
+        fc = st.selectbox("Pilih fitur kategorikal", cat_all, key="eda_cat")
+        fig, ax = plt.subplots(figsize=(6, 3.5))
+        sns.countplot(data=df, y=fc, hue="income",
+                      order=df[fc].value_counts().index, ax=ax)
+        st.pyplot(fig)
 
-if page=="Ringkasan":
-    st.header("Ringkasan dataset")
-    a,b,c,d=st.columns(4)
-    a.metric("Jumlah baris",f"{len(df):,}")
-    b.metric("Fitur",len(features))
-    c.metric("Missing values",f"{missing:,}")
-    d.metric("Proporsi >50K",f"{df.target.mean():.1%}")
-    l,r=st.columns(2)
-    with l: st.plotly_chart(px.histogram(df,x="income",color="income",title="Distribusi target"),use_container_width=True)
-    with r: st.plotly_chart(px.pie(names=["Numerik","Kategorikal"],values=[len(nums),len(cats)],hole=.5,title="Jenis fitur"),use_container_width=True)
-    st.subheader("Preview data"); st.dataframe(df.head(25),use_container_width=True)
-    st.subheader("Kualitas data")
-    st.dataframe(pd.DataFrame({"Tipe":df.dtypes.astype(str),"Missing":df.isna().sum(),"Unique":df.nunique()}),use_container_width=True)
-    st.download_button("Unduh data",df.to_csv(index=False).encode(), "adult_income_clean.csv","text/csv")
+    st.subheader("Korelasi Fitur Numerik")
+    metode = st.radio("Metode korelasi", ["pearson", "spearman"], horizontal=True)
+    fig, ax = plt.subplots(figsize=(7, 4.5))
+    sns.heatmap(df[num_all + ["target"]].corr(method=metode), annot=True, fmt=".2f",
+                cmap="coolwarm", center=0, ax=ax)
+    st.pyplot(fig)
 
-elif page=="EDA Standard":
-    st.header("EDA Standard")
-    t1,t2,t3,t4,t5=st.tabs(["Data quality","Univariat","Bivariat","Korelasi","Subpopulasi"])
-    with t1:
-        st.subheader("Missing values")
-        m=df.isna().sum().sort_values(ascending=False); m=m[m>0]
-        if len(m): st.plotly_chart(px.bar(x=m.index,y=m.values,labels={"x":"Kolom","y":"Missing"}),use_container_width=True)
-        else: st.success("Tidak ada missing value.")
-        st.dataframe(df[features].describe(include="all").T,use_container_width=True)
-    with t2:
-        col=st.selectbox("Pilih fitur",features)
-        if col in nums: fig=px.histogram(df,x=col,marginal="box",nbins=40)
-        else:
-            vc=df[col].fillna("Missing").value_counts().head(20)
-            fig=px.bar(x=vc.index,y=vc.values,labels={"x":col,"y":"Jumlah"})
-        st.plotly_chart(fig,use_container_width=True)
-    with t3:
-        if nums:
-            col=st.selectbox("Fitur numerik",nums)
-            st.plotly_chart(px.box(df,x="income",y=col,color="income"),use_container_width=True)
-        col=st.selectbox("Fitur kategori",cats,key="cat_biv")
-        q=df.groupby([col,"income"],dropna=False).size().reset_index(name="Jumlah")
-        st.plotly_chart(px.bar(q,x=col,y="Jumlah",color="income",barmode="group"),use_container_width=True)
-    with t4:
-        if len(nums)>1: st.plotly_chart(px.imshow(df[nums].corr(),text_auto=".2f",color_continuous_scale="RdBu_r",zmin=-1,zmax=1),use_container_width=True)
-        else: st.info("Minimal dua fitur numerik diperlukan.")
-    with t5:
-        g=st.selectbox("Kelompok",cats)
-        q=df.groupby(g,dropna=False).agg(jumlah=("target","size"),proporsi_gt50k=("target","mean")).reset_index()
-        st.dataframe(q.sort_values("jumlah",ascending=False),use_container_width=True)
-        st.plotly_chart(px.bar(q,x=g,y="proporsi_gt50k",hover_data=["jumlah"]),use_container_width=True)
+    st.subheader("Boxplot Fitur terhadap Pendapatan")
+    fb = st.selectbox("Fitur", num_all, key="box")
+    fig, ax = plt.subplots(figsize=(6, 3))
+    sns.boxplot(data=df, x="income", y=fb, ax=ax)
+    st.pyplot(fig)
 
-elif page=="Audit 10 Masalah EDA":
-    st.header("Audit 10 Masalah Kritis EDA")
-    st.caption("Mengikuti praktikum Adult Census Income; seluruh statistik dihitung dari data aktif.")
-    descriptions=[
-    ("1. Data leakage","Fit imputasi, encoding, scaling, dan seleksi hanya pada data latih melalui Pipeline."),
-    ("2. Skewness fitur","Bandingkan skewness sebelum/sesudah log1p dan RobustScaler untuk fitur menceng non-negatif."),
-    ("3. Listwise deletion","Bandingkan jumlah baris dan proporsi target setelah dropna dengan data awal."),
-    ("4. Multikolinearitas","Periksa korelasi dan VIF; scaling saja tidak menghilangkan redundansi."),
-    ("5. Class imbalance","Bandingkan baseline mayoritas dengan class weighting dan macro metrics."),
-    ("6. Bias Pearson","Bandingkan point-biserial/Pearson, Spearman, dan Mutual Information."),
-    ("7. ID berkardinalitas tinggi","Periksa rasio unik; ID sintetis berisiko overfit. fnlwgt adalah bobot survei, bukan ID."),
-    ("8. Masking outlier","Bandingkan Z-score dan Modified Z-score; periksa kasus MAD=0."),
-    ("9. Multimodalitas/subpopulasi","Gunakan groupby dan distribusi per kelompok, bukan hanya rata-rata global."),
-    ("10. Outlier valid","Inspeksi nilai ekstrem; jangan menghapus otomatis observasi yang mungkin sah.")]
-    for title,desc in descriptions:
-        with st.expander(title):
-            st.write(desc)
-            if title.startswith("1"): st.success("Mitigasi diterapkan pada menu Model: preprocessing berada di dalam Pipeline setelah split.")
-            elif title.startswith("2"):
-                opts=[c for c in ["capital-gain","capital-loss","fnlwgt"] if c in df]
-                if opts:
-                    col=st.selectbox("Fitur",opts,key="skewcol")
-                    x=pd.to_numeric(df[col],errors="coerce").dropna()
-                    y=np.log1p(x.clip(lower=0))
-                    a,b=st.columns(2); a.metric("Skewness awal",f"{x.skew():.3f}"); b.metric("Skewness log1p",f"{y.skew():.3f}")
-                    a.plotly_chart(px.histogram(x=x,title="Sebelum"),use_container_width=True)
-                    b.plotly_chart(px.histogram(x=y,title="Sesudah log1p"),use_container_width=True)
-            elif title.startswith("3"):
-                drop=df.dropna(); a,b,c=st.columns(3)
-                a.metric("Baris awal",f"{len(df):,}"); b.metric("Setelah dropna",f"{len(drop):,}")
-                c.metric("Dihapus",f"{len(df)-len(drop):,}")
-                st.write("Proporsi >50K awal:",round(df.target.mean(),4)," | sesudah:",round(drop.target.mean(),4) if len(drop) else "N/A")
-            elif title.startswith("4"): st.dataframe(vif_table(df[features]),use_container_width=True)
-            elif title.startswith("5"):
-                st.metric("Accuracy baseline mayoritas",f"{df.target.value_counts(normalize=True).max():.3f}")
-                st.write(df.target.value_counts().rename(index={0:"<=50K",1:">50K"}))
-            elif title.startswith("6"):
-                rows=[]
-                for col in nums:
-                    x=pd.to_numeric(df[col],errors="coerce").fillna(df[col].median())
-                    rows.append({"Fitur":col,"Pearson":abs(stats.pointbiserialr(df.target,x).statistic),
-                    "Spearman":abs(stats.spearmanr(x,df.target).statistic),
-                    "Mutual information":mutual_info_classif(x.to_frame(),df.target,random_state=42)[0]})
-                st.dataframe(pd.DataFrame(rows).sort_values("Mutual information",ascending=False),use_container_width=True)
-            elif title.startswith("7"):
-                q=pd.DataFrame({"Fitur":features,"Unique":[df[c].nunique() for c in features],
-                    "Rasio unik":[df[c].nunique()/len(df) for c in features]})
-                st.dataframe(q.sort_values("Rasio unik",ascending=False),use_container_width=True)
-            elif title.startswith("8"):
-                col=st.selectbox("Fitur numerik",nums,key="outcol")
-                x=df[col].dropna().astype(float); z=np.abs(stats.zscore(x)) if x.std() else np.zeros(len(x))
-                med=x.median(); mad=np.median(np.abs(x-med))
-                a,b=st.columns(2); a.metric("Outlier |Z|>3",int((z>3).sum())); b.metric("MAD",f"{mad:.4g}")
-                if mad==0: st.warning("MAD=0; analisis nilai nol dan nilai positif secara terpisah.")
-                else: st.metric("Modified Z >3.5",int(((.6745*np.abs(x-med)/mad)>3.5).sum()))
-            elif title.startswith("9"):
-                col=st.selectbox("Kelompok",cats,key="subcol")
-                q=df.groupby(col,dropna=False).agg(jumlah=("target","size"),proporsi_gt50k=("target","mean")).reset_index()
-                st.dataframe(q.sort_values("jumlah",ascending=False),use_container_width=True)
-            elif title.startswith("10"):
-                col=st.selectbox("Fitur IQR",nums,key="iqrcol"); x=df[col]
-                q1,q3=x.quantile([.25,.75]); iqr=q3-q1; mask=(x<q1-1.5*iqr)|(x>q3+1.5*iqr); out=df[mask]
-                a,b,c=st.columns(3); a.metric("Outlier IQR",int(mask.sum()))
-                b.metric("Proporsi >50K outlier",f"{out.target.mean():.3f}" if len(out) else "N/A")
-                c.metric("Proporsi populasi",f"{df.target.mean():.3f}")
-                st.info("Penanda outlier adalah bahan inspeksi, bukan instruksi penghapusan.")
+# ------------------------------------------------------------------ TAB 3
+with tab3:
+    st.write("Demonstrasi sebelum vs. sesudah mitigasi dari masalah kritis EDA. "
+             "Semua angka dihitung langsung dari dataset yang dimuat.")
+    X_all = df.drop(columns=["income", "target"])
+    y_all = df["target"]
 
-elif page=="Model & Evaluasi":
-    st.header("Model & Evaluasi")
-    st.write("Train/test split stratified. Imputasi, encoding, dan scaling dipelajari hanya dari data latih.")
-    with st.form("train"):
-        algo=st.selectbox("Algoritma",["Logistic Regression","Decision Tree","Random Forest"])
-        test=st.slider("Test size",.1,.4,.2,.05)
-        scale=st.selectbox("Scaling",["StandardScaler","RobustScaler"])
-        balanced=st.checkbox("class_weight balanced",True)
-        seed=st.number_input("Random state",0,9999,42)
-        go=st.form_submit_button("Latih & Evaluasi",type="primary")
-    if go:
-        X=df[features]; y=df.target
-        Xtr,Xte,ytr,yte=train_test_split(X,y,test_size=test,random_state=int(seed),stratify=y)
-        if algo=="Logistic Regression": model=LogisticRegression(max_iter=1500,class_weight="balanced" if balanced else None)
-        elif algo=="Decision Tree": model=DecisionTreeClassifier(max_depth=12,min_samples_leaf=5,class_weight="balanced" if balanced else None,random_state=int(seed))
-        else: model=RandomForestClassifier(n_estimators=180,min_samples_leaf=2,class_weight="balanced" if balanced else None,n_jobs=-1,random_state=int(seed))
-        pipe=pipeline_for(Xtr,model,scale)
-        with st.spinner("Training model..."): pipe.fit(Xtr,ytr); pred=pipe.predict(Xte); prob=pipe.predict_proba(Xte)[:,1]
-        st.session_state["model"]=pipe; st.session_state["feature_cols"]=features; st.session_state["num_cols"]=nums; st.session_state["cat_cols"]=cats
-        auc=roc_auc_score(yte,prob); ap=average_precision_score(yte,prob)
-        vals=[("Accuracy",accuracy_score(yte,pred)),("Precision",precision_score(yte,pred,zero_division=0)),
-        ("Recall",recall_score(yte,pred,zero_division=0)),("Macro F1",f1_score(yte,pred,average="macro")),("ROC-AUC",auc),("PR-AUC",ap)]
-        cols=st.columns(6)
-        for c,(name,val) in zip(cols,vals): c.metric(name,f"{val:.3f}")
-        l,r=st.columns(2)
-        with l: st.plotly_chart(px.imshow(confusion_matrix(yte,pred),text_auto=True,x=["Pred ≤50K","Pred >50K"],y=["Aktual ≤50K","Aktual >50K"],title="Confusion Matrix"),use_container_width=True)
+    with st.expander("1. Data leakage saat preprocessing", expanded=True):
+        if st.button("Jalankan perbandingan leakage"):
+            Xb = X_all.copy()
+            for c in num_all:
+                Xb[c] = Xb[c].fillna(Xb[c].median())
+            for c in cat_all:
+                Xb[c] = Xb[c].fillna(Xb[c].mode().iloc[0])
+            Xb = pd.get_dummies(Xb, drop_first=True)
+            Xb[num_all] = StandardScaler().fit_transform(Xb[num_all])
+            a1, a2, b1, b2 = train_test_split(Xb, y_all, test_size=0.2,
+                                              random_state=42, stratify=y_all)
+            acc_bad = accuracy_score(b2, LogisticRegression(max_iter=1000)
+                                     .fit(a1, b1).predict(a2))
+            a1, a2, b1, b2 = train_test_split(X_all, y_all, test_size=0.2,
+                                              random_state=42, stratify=y_all)
+            pipe = buat_pipeline("Logistic Regression", num_all, cat_all,
+                                 "StandardScaler", False, False, {})
+            acc_good = accuracy_score(b2, pipe.fit(a1, b1).predict(a2))
+            c1, c2 = st.columns(2)
+            c1.metric("Sebelum (preprocessing fit seluruh data)", f"{acc_bad:.4f}")
+            c2.metric("Sesudah (Pipeline, fit data latih)", f"{acc_good:.4f}",
+                      f"{acc_good-acc_bad:+.4f}")
+            st.caption("Selisih skor tidak selalu besar; intinya evaluasi menjadi lebih independen.")
+
+    with st.expander("2. Skewness fitur (log1p)"):
+        rows = []
+        for c in [x for x in SKEW_COLS + ["fnlwgt"] if x in df.columns]:
+            rows.append({"Fitur": c, "Skew asli": df[c].skew(),
+                         "Skew setelah StandardScaler":
+                             pd.Series(StandardScaler().fit_transform(df[[c]]).ravel()).skew(),
+                         "Skew setelah log1p": np.log1p(df[c].clip(lower=0)).skew()})
+        st.dataframe(pd.DataFrame(rows).round(3), use_container_width=True)
+        fig, ax = plt.subplots(1, 2, figsize=(9, 3))
+        sns.histplot(df["capital-gain"], bins=50, ax=ax[0]).set_title("capital-gain asli")
+        sns.histplot(np.log1p(df["capital-gain"]), bins=50, ax=ax[1]).set_title("log1p(capital-gain)")
+        plt.tight_layout()
+        st.pyplot(fig)
+
+    with st.expander("3. Listwise deletion (dropna)"):
+        d = df.dropna()
+        st.dataframe(pd.DataFrame({
+            "Kondisi": ["Data asli", "Setelah dropna()"],
+            "Jumlah baris": [len(df), len(d)],
+            "Proporsi >50K": [df["target"].mean(), d["target"].mean()]}).round(4),
+            use_container_width=True)
+        st.caption(f"Baris terbuang: {len(df)-len(d):,}. Solusi: imputasi di dalam Pipeline.")
+
+    with st.expander("4. Multikolinearitas (VIF)"):
+        vif_cols = [c for c in num_all if c in df.columns]
+        st.dataframe(hitung_vif(df[vif_cols].dropna().astype(float)).round(3),
+                     use_container_width=True)
+        st.caption("VIF > 5-10 mengindikasikan redundansi. Scaling tidak menurunkan VIF; "
+                   "mitigasinya memilih/menggabungkan fitur (mis. pilih salah satu "
+                   "antara education dan education-num).")
+
+    with st.expander("5. Paradoks akurasi (class imbalance)"):
+        a1, a2, b1, b2 = train_test_split(X_all, y_all, test_size=0.2,
+                                          random_state=42, stratify=y_all)
+        dummy = np.full(len(b2), b1.value_counts().idxmax())
+        pipe = buat_pipeline("Logistic Regression", num_all, cat_all,
+                             "StandardScaler", False, True, {}).fit(a1, b1)
+        p = pipe.predict(a2)
+        st.dataframe(pd.DataFrame({
+            "Model": ["Dummy (tebak mayoritas)", "LogReg class_weight=balanced"],
+            "Accuracy": [accuracy_score(b2, dummy), accuracy_score(b2, p)],
+            "Recall >50K": [recall_score(b2, dummy), recall_score(b2, p)],
+            "Macro F1": [f1_score(b2, dummy, average="macro"), f1_score(b2, p, average="macro")],
+        }).round(4), use_container_width=True)
+
+    with st.expander("6. Pearson vs Spearman vs Mutual Information"):
+        from sklearn.feature_selection import mutual_info_classif
+        Xn = df[num_all].fillna(df[num_all].median())
+        hasil = pd.DataFrame({
+            "Point-biserial": Xn.apply(lambda c: abs(stats.pointbiserialr(y_all, c)[0])),
+            "Spearman": Xn.apply(lambda c: abs(stats.spearmanr(c, y_all)[0])),
+            "Mutual Information": pd.Series(
+                mutual_info_classif(Xn, y_all, random_state=42), index=Xn.columns)})
+        st.dataframe(hasil.sort_values("Mutual Information", ascending=False).round(4),
+                     use_container_width=True)
+
+    with st.expander("7. ID / fitur berkardinalitas tinggi"):
+        tmp = df[["age", "hours-per-week", "education-num", "target"]].copy()
+        tmp["row_id_sintetis"] = np.arange(len(tmp))
+        st.write(f"Uniqueness ratio row_id_sintetis: "
+                 f"{tmp['row_id_sintetis'].nunique()/len(tmp):.3f}")
+        f_bad = ["row_id_sintetis", "age", "hours-per-week", "education-num"]
+        f_good = ["age", "hours-per-week", "education-num"]
+        res = []
+        for nama, fs in [("Dengan ID buatan", f_bad), ("Tanpa ID", f_good)]:
+            a1, a2, b1, b2 = train_test_split(tmp[fs], tmp["target"], test_size=0.2,
+                                              random_state=42, stratify=tmp["target"])
+            t = DecisionTreeClassifier(random_state=42).fit(a1, b1)
+            res.append({"Skenario": nama, "Akurasi latih": t.score(a1, b1),
+                        "Akurasi uji": t.score(a2, b2)})
+        st.dataframe(pd.DataFrame(res).round(4), use_container_width=True)
+        st.caption("ID buatan membuat pohon menghafal data latih (overfitting).")
+
+    with st.expander("8. Masking effect: Z-score vs Modified Z-score"):
+        v = pd.concat([df["capital-gain"].astype(float), pd.Series([1_000_000.0])],
+                      ignore_index=True)
+        z = np.abs(stats.zscore(v))
+        pos = v[v > 0]
+        med = np.median(pos)
+        mad = np.median(np.abs(pos - med))
+        mz = 0.6745 * np.abs(pos - med) / mad if mad else pd.Series(dtype=float)
+        st.write(f"Outlier Z-score klasik (|z|>3) pada seluruh data: **{(z>3).sum()}**")
+        st.write(f"Outlier Modified Z-score (>3.5) pada nilai positif saja: "
+                 f"**{(mz>3.5).sum()}** (MAD seluruh data = "
+                 f"{np.median(np.abs(v-np.median(v))):.1f}, sehingga nilai nol dipisah).")
+
+    with st.expander("9. Subpopulasi tersembunyi"):
+        st.write(f"Mean global hours-per-week: **{df['hours-per-week'].mean():.2f}**")
+        g = st.selectbox("Kelompokkan berdasarkan", ["sex", "education", "marital-status",
+                                                    "workclass", "race"], key="grp")
+        st.dataframe(df.groupby(g)["hours-per-week"].agg(["count", "mean", "median"])
+                     .sort_values("mean").round(2), use_container_width=True)
+        fig, ax = plt.subplots(figsize=(8, 3))
+        sns.histplot(data=df, x="hours-per-week", hue="income", stat="density",
+                     common_norm=False, element="step", ax=ax)
+        st.pyplot(fig)
+
+    with st.expander("10. Outlier valid (IQR)"):
+        col = "hours-per-week"
+        q1, q3 = df[col].quantile([.25, .75])
+        iqr = q3 - q1
+        m = (df[col] < q1 - 1.5 * iqr) | (df[col] > q3 + 1.5 * iqr)
+        st.dataframe(pd.DataFrame({
+            "Kelompok": ["Populasi", "Outlier hours-per-week"],
+            "Jumlah": [len(df), int(m.sum())],
+            "Proporsi >50K": [df["target"].mean(), df.loc[m, "target"].mean()]}).round(4),
+            use_container_width=True)
+        st.caption(f"Menghapus outlier membuang {m.sum():,} responden yang sah. "
+                   "Lebih baik pertahankan dan gunakan RobustScaler/log1p.")
+
+# ------------------------------------------------------------------ TAB 4
+with tab4:
+    st.subheader("Konfigurasi Model")
+    c1, c2, c3 = st.columns(3)
+    model_name = c1.selectbox("Algoritma", ["Logistic Regression", "Decision Tree",
+                                            "Random Forest"])
+    test_size = c2.slider("Ukuran data uji", 0.1, 0.4, 0.2, 0.05)
+    scaler_name = c3.selectbox("Scaler", ["StandardScaler", "RobustScaler"])
+    d1, d2, d3 = st.columns(3)
+    pakai_log = d1.checkbox("log1p pada capital-gain/loss", True)
+    balanced = d2.checkbox("class_weight = balanced", True)
+    buang_fnlwgt = d3.checkbox("Buang fnlwgt (bobot survei)", True)
+    buang_edu = st.checkbox("Buang 'education' (redundan dengan education-num)", True)
+    params = {}
+    if model_name == "Decision Tree":
+        params["depth"] = st.slider("max_depth", 2, 20, 8)
+    elif model_name == "Random Forest":
+        params["trees"] = st.slider("n_estimators", 50, 300, 150, 50)
+        params["depth"] = st.slider("max_depth", 4, 30, 14)
+
+    drop = ["income", "target"]
+    if buang_fnlwgt: drop.append("fnlwgt")
+    if buang_edu: drop.append("education")
+    X = df.drop(columns=[c for c in drop if c in df.columns])
+    y = df["target"]
+    nc = [c for c in num_all if c in X.columns]
+    cc = [c for c in cat_all if c in X.columns]
+
+    if st.button("🚀 Latih & Evaluasi", type="primary"):
+        with st.spinner("Melatih model..."):
+            Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=test_size,
+                                                  random_state=42, stratify=y)
+            pipe = buat_pipeline(model_name, nc, cc, scaler_name, pakai_log,
+                                 balanced, params).fit(Xtr, ytr)
+            pred = pipe.predict(Xte)
+            prob = pipe.predict_proba(Xte)[:, 1]
+            cv = cross_val_score(buat_pipeline(model_name, nc, cc, scaler_name,
+                                               pakai_log, balanced, params),
+                                 X, y, cv=StratifiedKFold(5, shuffle=True, random_state=42),
+                                 scoring="f1_macro", n_jobs=1)
+        st.session_state.update(pipe=pipe, fitur=list(X.columns), nc=nc, cc=cc)
+        st.session_state["hasil"] = dict(
+            yte=yte, pred=pred, prob=prob, cv=cv,
+            tr_acc=pipe.score(Xtr, ytr), model=model_name)
+
+    h = st.session_state.get("hasil")
+    if h:
+        yte, pred, prob = h["yte"], h["pred"], h["prob"]
+        st.subheader(f"Hasil Evaluasi: {h['model']}")
+        m = st.columns(6)
+        m[0].metric("Accuracy", f"{accuracy_score(yte, pred):.4f}")
+        m[1].metric("Precision >50K", f"{precision_score(yte, pred):.4f}")
+        m[2].metric("Recall >50K", f"{recall_score(yte, pred):.4f}")
+        m[3].metric("F1 >50K", f"{f1_score(yte, pred):.4f}")
+        m[4].metric("Macro F1", f"{f1_score(yte, pred, average='macro'):.4f}")
+        m[5].metric("ROC-AUC", f"{roc_auc_score(yte, prob):.4f}")
+        st.write(f"Akurasi latih: **{h['tr_acc']:.4f}** | "
+                 f"CV 5-fold Macro F1: **{h['cv'].mean():.4f} ± {h['cv'].std():.4f}**")
+
+        l, r = st.columns(2)
+        with l:
+            fig, ax = plt.subplots(figsize=(4.5, 3.6))
+            sns.heatmap(confusion_matrix(yte, pred), annot=True, fmt="d", cmap="Blues",
+                        xticklabels=["<=50K", ">50K"], yticklabels=["<=50K", ">50K"], ax=ax)
+            ax.set_xlabel("Prediksi"); ax.set_ylabel("Aktual")
+            ax.set_title("Confusion Matrix")
+            st.pyplot(fig)
         with r:
-            from sklearn.metrics import roc_curve
-            fpr,tpr,_=roc_curve(yte,prob)
-            st.plotly_chart(px.area(x=fpr,y=tpr,title=f"ROC Curve · AUC {auc:.3f}",labels={"x":"False Positive Rate","y":"True Positive Rate"}),use_container_width=True)
-        st.subheader("Classification report")
-        st.dataframe(pd.DataFrame(classification_report(yte,pred,output_dict=True,zero_division=0)).T,use_container_width=True)
-        sens=[c for c in ["sex","race"] if c in Xte]
-        if sens:
-            col=st.selectbox("Audit grup sensitif",sens)
-            q=Xte[[col]].copy(); q["actual"]=yte; q["pred"]=pred
-            rows=[]
-            for grp,g in q.groupby(col,dropna=False):
-                fp=((g.pred==1)&(g.actual==0)).sum()/max((g.actual==0).sum(),1)
-                rows.append({"Kelompok":str(grp),"N":len(g),"Prediksi >50K":g.pred.mean(),
-                    "Recall >50K":recall_score(g.actual,g.pred,zero_division=0),"FPR":fp})
-            st.dataframe(pd.DataFrame(rows),use_container_width=True)
-        st.success("Model tersimpan untuk sesi aplikasi. Lanjutkan ke Prediksi Individu.")
-    else: st.info("Metrik dihitung setelah menekan tombol training; tidak ada skor hasil yang dibuat-buat.")
-
-elif page=="Prediksi Individu":
-    st.header("Prediksi individu")
-    model=st.session_state.get("model")
-    if model is None: st.warning("Latih model terlebih dahulu.")
+            fpr, tpr, _ = roc_curve(yte, prob)
+            fig, ax = plt.subplots(figsize=(4.5, 3.6))
+            ax.plot(fpr, tpr, label=f"AUC = {roc_auc_score(yte, prob):.3f}")
+            ax.plot([0, 1], [0, 1], "--", color="gray")
+            ax.set_xlabel("False Positive Rate"); ax.set_ylabel("True Positive Rate")
+            ax.set_title("Kurva ROC"); ax.legend()
+            st.pyplot(fig)
+        st.text(classification_report(yte, pred, target_names=["<=50K", ">50K"]))
     else:
-        vals={}
-        with st.form("individual"):
-            c1,c2=st.columns(2)
-            for i,col in enumerate(st.session_state["feature_cols"]):
-                box=c1 if i%2==0 else c2
-                if col in st.session_state["num_cols"]:
-                    vals[col]=box.number_input(col,value=float(pd.to_numeric(df[col],errors="coerce").median()))
+        st.info("Atur konfigurasi lalu klik **Latih & Evaluasi**.")
+
+# ------------------------------------------------------------------ TAB 5
+with tab5:
+    st.subheader("Prediksi Pendapatan Individu")
+    if "pipe" not in st.session_state:
+        st.info("Latih model terlebih dahulu di tab **Model & Metrik**.")
+    else:
+        inp = {}
+        cols = st.columns(3)
+        for i, f in enumerate(st.session_state["fitur"]):
+            with cols[i % 3]:
+                if f in st.session_state["nc"]:
+                    lo, hi = float(df[f].min()), float(df[f].max())
+                    inp[f] = st.number_input(f, lo, hi, float(df[f].median()))
                 else:
-                    opts=df[col].dropna().astype(str).value_counts().head(50).index.tolist() or ["Unknown"]
-                    vals[col]=box.selectbox(col,opts)
-            submit=st.form_submit_button("Prediksi",type="primary")
-        if submit:
-            row=pd.DataFrame([vals]).reindex(columns=st.session_state["feature_cols"])
-            pred=int(model.predict(row)[0]); p=float(model.predict_proba(row)[0,1])
-            st.success("Prediksi: >50K USD" if pred else "Prediksi: ≤50K USD")
-            st.metric("Probabilitas >50K",f"{p:.1%}")
-            st.progress(p)
-
-else:
-    st.header("Deploy gratis: GitHub + Streamlit Community Cloud")
-    st.markdown("""
-1. Buat repository baru di **GitHub**.
-2. Upload `app.py`, `requirements.txt`, `README.md`, dan `.gitignore`.
-3. Login ke [Streamlit Community Cloud](https://share.streamlit.io/) memakai GitHub.
-4. Pilih **Create app**, repository, branch `main`, dan Main file path `app.py`.
-5. Klik **Deploy**. Setelah proses build selesai, aplikasi memperoleh URL publik.
-6. Push perubahan berikutnya ke GitHub untuk memperbarui aplikasi.
-""")
-    st.info("Hosting gratis memiliki batas resource dan kebijakan yang dapat berubah. Aplikasi memuat data dari UCI atau menerima upload CSV.")
-    st.subheader("Jalankan lokal")
-    st.code("pip install -r requirements.txt\\nstreamlit run app.py",language="bash")
-    st.subheader("Struktur repository")
-    st.code("adult_income_streamlit/\\n├── app.py\\n├── requirements.txt\\n├── README.md\\n└── .gitignore",language="text")
-
-st.divider()
-st.caption("Proyek pembelajaran. Audit sex/race bersifat deskriptif, bukan sertifikasi fairness atau dasar tunggal keputusan individu.")
+                    opsi = sorted(df[f].dropna().unique())
+                    inp[f] = st.selectbox(f, opsi, index=opsi.index(df[f].mode()[0]))
+        if st.button("Prediksi"):
+            row = pd.DataFrame([inp])
+            p = st.session_state["pipe"].predict_proba(row)[0, 1]
+            if p >= 0.5:
+                st.success(f"Prediksi: pendapatan **> 50K** (probabilitas {p:.1%})")
+            else:
+                st.warning(f"Prediksi: pendapatan **<= 50K** (probabilitas >50K = {p:.1%})")
+        st.caption("Catatan: atribut sensitif (sex, race) berpotensi menimbulkan isu "
+                   "fairness; model ini hanya untuk tujuan pembelajaran.")
